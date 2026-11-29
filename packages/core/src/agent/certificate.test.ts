@@ -55,7 +55,8 @@ function testUint8Equality(a: unknown, b: unknown): boolean | undefined {
   return undefined;
 }
 
-expect.addEqualityTesters([testUint8Equality]);
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+(expect as any).addEqualityTesters([testUint8Equality]);
 
 function normalizeTree(tree: Cert.HashTree): string {
   return JSON.stringify(tree);
@@ -450,7 +451,7 @@ describe('lookup_path and find_label', () => {
       t,
     ];
     const fork = (l: Cert.HashTree, r: Cert.HashTree): Cert.HashTree => [Cert.NodeType.Fork, l, r];
-    const prunedNode: Cert.HashTree = [Cert.NodeType.Pruned, new Uint8Array(32)];
+    const prunedNode: Cert.HashTree = [Cert.NodeType.Pruned, pruned('00'.repeat(32))];
 
     test('finds a label whose sibling is a prefix of it', () => {
       const tree = fork(labeled('foo', leaf('a')), labeled('foobar', leaf('b')));
