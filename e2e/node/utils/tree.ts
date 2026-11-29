@@ -94,8 +94,8 @@ export function createReplyTree({ requestId, reply, date }: ReplyTreeOptions): H
     labeled('request_status',
       labeled(requestId,
         fork(
-          labeled('status', leaf(RequestStatusResponseStatus.Replied)),
           labeled('reply', leaf(reply)),
+          labeled('status', leaf(RequestStatusResponseStatus.Replied)),
         ),
       ),
     ),
@@ -202,7 +202,8 @@ export function createRootSubnetTree({
   const publicKeySubtree = labeled('public_key', leaf(subnetPublicKey));
   const canisterRangesSubtree = labeled('canister_ranges', leaf(Cbor.encode(canisterRanges)));
 
-  let subnetSubtree: HashTree = fork(publicKeySubtree, canisterRangesSubtree);
+  // Labels must be in lexicographic order: canister_ranges < node < public_key.
+  let subnetSubtree: HashTree = publicKeySubtree;
   if (nodeIdentity) {
     // prettier-ignore
     subnetSubtree = fork(
@@ -214,6 +215,7 @@ export function createRootSubnetTree({
       subnetSubtree,
     );
   }
+  subnetSubtree = fork(canisterRangesSubtree, subnetSubtree);
 
   // prettier-ignore
   return fork(
