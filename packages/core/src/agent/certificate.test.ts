@@ -41,8 +41,21 @@ function value(str: string): Cert.NodeValue {
   return utf8ToBytes(str) as Cert.NodeValue;
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-(expect as any).addEqualityTesters([uint8Equals]);
+// An equality tester must return `undefined` for values it does not handle; otherwise it overrides
+// jest's own comparison for every pair of values.
+function testUint8Equality(a: unknown, b: unknown): boolean | undefined {
+  const isUint8ArrayA = a instanceof Uint8Array;
+  const isUint8ArrayB = b instanceof Uint8Array;
+  if (isUint8ArrayA && isUint8ArrayB) {
+    return uint8Equals(a, b);
+  }
+  if (isUint8ArrayA || isUint8ArrayB) {
+    return false;
+  }
+  return undefined;
+}
+
+expect.addEqualityTesters([testUint8Equality]);
 
 function normalizeTree(tree: Cert.HashTree): string {
   return JSON.stringify(tree);
@@ -178,12 +191,9 @@ describe('lookup_path and find_label', () => {
         pruned('1b842dfc254abb83e61bcdd7b7c24492322a2e1b006e6d20b88bedd147c248fc'),
       ],
     });
+    // the path ends at a pruned node, so its value cannot be determined
     expect(Cert.lookup_path([label('a')], tree)).toEqual({
-      status: Cert.LookupPathStatus.Found,
-      value: [
-        Cert.NodeType.Pruned,
-        pruned('1b842dfc254abb83e61bcdd7b7c24492322a2e1b006e6d20b88bedd147c248fc'),
-      ],
+      status: Cert.LookupPathStatus.Unknown,
     });
 
     // the subtree at label `a` is pruned,
@@ -248,16 +258,9 @@ describe('lookup_path and find_label', () => {
         ],
       ],
     });
+    // the path ends at a fork, not a leaf; use lookup_subtree for subtrees
     expect(Cert.lookup_path([label('d')], tree)).toEqual({
-      status: Cert.LookupPathStatus.Found,
-      value: [
-        Cert.NodeType.Fork,
-        [Cert.NodeType.Labeled, label('1'), [Cert.NodeType.Leaf, label('42')]],
-        [
-          Cert.NodeType.Pruned,
-          pruned('5ec92bd71f697eee773919200a9718c4719495a4c6bba52acc408bd79b4bf57f'),
-        ],
-      ],
+      status: Cert.LookupPathStatus.Error,
     });
 
     const tree_d = (lookup_d as Cert.LookupLabelResultFound).value;
@@ -318,9 +321,9 @@ describe('lookup_path and find_label', () => {
       status: Cert.LookupPathStatus.Found,
       value: [Cert.NodeType.Empty],
     });
+    // the path ends at an empty node, which is provably absent
     expect(Cert.lookup_path([label('g')], tree)).toEqual({
-      status: Cert.LookupPathStatus.Found,
-      value: [Cert.NodeType.Empty],
+      status: Cert.LookupPathStatus.Absent,
     });
 
     // the subtree at label `g` is empty so any nested lookup are provably Absent
@@ -437,6 +440,82 @@ describe('lookup_path and find_label', () => {
   test('throws the unreachable error if the HashTree is malformed', () => {
     const tree = [5, [Cert.NodeType.Empty], [Cert.NodeType.Empty]] as unknown as Cert.HashTree;
     expect(() => Cert.lookup_path([], tree)).toThrow(UNREACHABLE_ERROR);
+  });
+
+  describe('label ordering', () => {
+    const leaf = (str: string): Cert.HashTree => [Cert.NodeType.Leaf, value(str)];
+    const labeled = (l: string, t: Cert.HashTree): Cert.HashTree => [
+      Cert.NodeType.Labeled,
+      label(l),
+      t,
+    ];
+    const fork = (l: Cert.HashTree, r: Cert.HashTree): Cert.HashTree => [Cert.NodeType.Fork, l, r];
+    const prunedNode: Cert.HashTree = [Cert.NodeType.Pruned, new Uint8Array(32)];
+
+    test('finds a label whose sibling is a prefix of it', () => {
+      const tree = fork(labeled('foo', leaf('a')), labeled('foobar', leaf('b')));
+      expect(Cert.lookup_path([label('foo')], tree)).toEqual({
+        status: Cert.LookupPathStatus.Found,
+        value: value('a'),
+      });
+      expect(Cert.lookup_path([label('foobar')], tree)).toEqual({
+        status: Cert.LookupPathStatus.Found,
+        value: value('b'),
+      });
+
+      const root = fork(labeled('canister', leaf('c')), labeled('canister_ranges', leaf('r')));
+      expect(Cert.lookup_path([label('canister_ranges')], root)).toEqual({
+        status: Cert.LookupPathStatus.Found,
+        value: value('r'),
+      });
+    });
+
+    test('proves absence between a label and its extension', () => {
+      const tree = fork(labeled('foo', leaf('a')), labeled('foobar', leaf('b')));
+      expect(Cert.lookup_path([label('fooa')], tree).status).toEqual(Cert.LookupPathStatus.Absent);
+      expect(Cert.lookup_path([label('fo')], tree).status).toEqual(Cert.LookupPathStatus.Absent);
+      expect(Cert.lookup_path([label('foobarbaz')], tree).status).toEqual(
+        Cert.LookupPathStatus.Absent,
+      );
+    });
+
+    test('returns Unknown, not Absent, for a label in a pruned subtree', () => {
+      // `reply` < `status`, but `reply` has a later byte greater than `status`
+      const tree = fork(prunedNode, labeled('status', leaf('replied')));
+      expect(Cert.lookup_path([label('reply')], tree).status).toEqual(
+        Cert.LookupPathStatus.Unknown,
+      );
+
+      const topLevel = fork(prunedNode, labeled('time', leaf('t')));
+      expect(Cert.lookup_path([label('subnet')], topLevel).status).toEqual(
+        Cert.LookupPathStatus.Unknown,
+      );
+    });
+
+    test('find_label agrees with lexicographic order for all label pairs', () => {
+      const letters = ['a', 'b', 'ab', 'ba', 'aa', 'bb', 'aab', 'abb', 'bab', 'bÿ', ''];
+      const lexCompare = (a: Uint8Array, b: Uint8Array): number => {
+        const len = Math.min(a.length, b.length);
+        for (let i = 0; i < len; i++) {
+          if (a[i] !== b[i]) {
+            return a[i] - b[i];
+          }
+        }
+        return a.length - b.length;
+      };
+      for (const wanted of letters) {
+        for (const node of letters) {
+          const cmp = lexCompare(label(wanted), label(node));
+          const expected =
+            cmp > 0
+              ? Cert.LookupLabelStatus.Greater
+              : cmp < 0
+                ? Cert.LookupLabelStatus.Less
+                : Cert.LookupLabelStatus.Found;
+          expect(Cert.find_label(label(wanted), labeled(node, leaf('x'))).status).toEqual(expected);
+        }
+      }
+    });
   });
 });
 
