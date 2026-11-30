@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fix
+
+- **agent**: compare hash tree labels in lexicographic order (#1423)
+
 ## v6.1.2 (2026-11-25)
 
 ### Fix
