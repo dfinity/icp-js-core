@@ -141,13 +141,22 @@ interface Delegation extends Record<string, unknown> {
   certificate: Uint8Array;
 }
 
+/**
+ * Lexicographic byte order, as required for hash tree labels by the IC interface specification:
+ * the first differing byte decides, and if one label is a prefix of the other, the shorter one is
+ * smaller.
+ * @param a the first label
+ * @param b the second label
+ * @returns true if `a` sorts strictly after `b`
+ */
 function isBufferGreaterThan(a: Uint8Array, b: Uint8Array): boolean {
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] > b[i]) {
-      return true;
+  const len = Math.min(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    if (a[i] !== b[i]) {
+      return a[i] > b[i];
     }
   }
-  return false;
+  return a.length > b.length;
 }
 
 export type VerifyFunc = (
