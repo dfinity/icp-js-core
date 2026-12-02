@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fix
+
+- **agent**: validate hash tree nodes when reconstructing the root hash (#1427)
+- **candid**: stop `opt` recovery from re-decoding after unrecoverable errors (#1426)
+
 ## v6.1.3 (2026-11-30)
 
 ### Fix
