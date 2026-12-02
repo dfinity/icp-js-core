@@ -263,7 +263,7 @@ describe('the budget is per-decode', () => {
   });
 });
 
-describe('ICPBB-801: `opt` recovery does not re-decode on unrecoverable errors', () => {
+describe('`opt` recovery does not re-decode on unrecoverable errors', () => {
   // type List = opt record { head : nat8; tail : List }
   const List = IDL.Rec();
   List.fill(IDL.Opt(IDL.Record({ head: IDL.Nat8, tail: List })));
