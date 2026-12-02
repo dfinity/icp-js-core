@@ -477,19 +477,49 @@ export function lookupResultToBuffer(result: LookupResult): Uint8Array | undefin
 }
 
 /**
+ * Throws unless the hash tree node `t` is an array of `arity` elements (its tag included) and, if
+ * `bytes` is given, holds a byte array after its tag, of exactly `bytes` bytes unless that is 0.
+ * @param t the node to check
+ * @param arity the number of elements the node must have
+ * @param bytes whether (and at which length) the node must hold a byte array after its tag
+ */
+function checkNode(t: HashTree, arity: number, bytes?: number): void {
+  const b = t[1];
+  if (
+    !Array.isArray(t) ||
+    t.length !== arity ||
+    (bytes !== undefined && !(b instanceof Uint8Array && (!bytes || b.length === bytes)))
+  ) {
+    throw ProtocolError.fromCode(new HashTreeDecodeErrorCode('Malformed hash tree node'));
+  }
+}
+
+/**
+ * Computes the root hash of a hash tree.
+ *
+ * Every node is validated on the way: it must have the arity of its tag, and a pruned node must
+ * hold a 32-byte digest. Without this the root hash would not bind a single tree, since a label
+ * and its child's digest (or a fork's two child digests) could be split at another offset while
+ * hashing the same bytes.
  * @param t The hash tree to reconstruct
+ * @returns the root hash of the tree
  */
 export async function reconstruct(t: HashTree): Promise<Uint8Array> {
-  switch (t[0]) {
+  switch (t?.[0]) {
     case NodeType.Empty:
+      checkNode(t, 1);
       return sha256(domain_sep('ic-hashtree-empty'));
     case NodeType.Pruned:
+      checkNode(t, 2, 32);
       return t[1];
     case NodeType.Leaf:
+      checkNode(t, 2, 0);
       return sha256(concatBytes(domain_sep('ic-hashtree-leaf'), t[1]));
     case NodeType.Labeled:
+      checkNode(t, 3, 0);
       return sha256(concatBytes(domain_sep('ic-hashtree-labeled'), t[1], await reconstruct(t[2])));
     case NodeType.Fork:
+      checkNode(t, 3);
       return sha256(
         concatBytes(
           domain_sep('ic-hashtree-fork'),
@@ -498,7 +528,7 @@ export async function reconstruct(t: HashTree): Promise<Uint8Array> {
         ),
       );
     default:
-      throw UNREACHABLE_ERROR;
+      throw ProtocolError.fromCode(new HashTreeDecodeErrorCode('Unknown hash tree node tag'));
   }
 }
 

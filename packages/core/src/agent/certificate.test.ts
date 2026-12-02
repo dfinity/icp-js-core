@@ -16,6 +16,7 @@ import {
   CertificateNotAuthorizedForSubnetErrorCode,
   CertificateTimeErrorCode,
   CertificateVerificationErrorCode,
+  HashTreeDecodeErrorCode,
   LookupErrorCode,
   ProtocolError,
   TrustError,
@@ -1239,4 +1240,105 @@ describe('subnet certificates', () => {
 test('hashTreeToString', async () => {
   const cert = cbor.decode<Cert.Cert>(SAMPLE_CERT_BYTES);
   expect(typeof Cert.hashTreeToString(cert.tree)).toBe('string');
+});
+
+describe('reconstruct validates hash tree nodes', () => {
+  async function expectHashTreeDecodeError(promise: Promise<unknown>) {
+    const error = await promise.then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(ProtocolError);
+    expect((error as ProtocolError).cause.code).toBeInstanceOf(HashTreeDecodeErrorCode);
+  }
+
+  async function expectMalformed(tree: unknown) {
+    await expectHashTreeDecodeError(Cert.reconstruct(tree as Cert.HashTree));
+  }
+
+  // Shifting a label/digest or digest/digest boundary hashes the same bytes, so each forged tree
+  // below has the root hash of the genuine one. Requiring 32-byte digests rules them out.
+  test('rejects a labeled leaf rewritten as a longer label over a short pruned digest', async () => {
+    const leaf: Cert.HashTree = [Cert.NodeType.Leaf, value('hello')];
+    const h = await Cert.reconstruct(leaf);
+    const forged = [
+      Cert.NodeType.Labeled,
+      new Uint8Array([...label('a'), h[0]]),
+      [Cert.NodeType.Pruned, h.slice(1)],
+    ];
+    await expectMalformed(forged);
+  });
+
+  test('rejects a fork rewritten with its digests split at another offset', async () => {
+    const left = await Cert.reconstruct([Cert.NodeType.Leaf, value('left')]);
+    const right = await Cert.reconstruct([Cert.NodeType.Leaf, value('right')]);
+    const forged = [
+      Cert.NodeType.Fork,
+      [Cert.NodeType.Pruned, new Uint8Array([...left, ...right.slice(0, 8)])],
+      [Cert.NodeType.Pruned, right.slice(8)],
+    ];
+    await expectMalformed(forged);
+  });
+
+  test.each([
+    ['unknown tag', [5]],
+    ['non-array node', 'not a node'],
+    ['null node', null],
+    ['byte string node', new Uint8Array([Cert.NodeType.Empty])],
+    ['empty with extra element', [Cert.NodeType.Empty, new Uint8Array()]],
+    ['fork with one child', [Cert.NodeType.Fork, [Cert.NodeType.Empty]]],
+    ['labeled with non-bytes label', [Cert.NodeType.Labeled, 'a', [Cert.NodeType.Empty]]],
+    ['leaf without value', [Cert.NodeType.Leaf]],
+    ['pruned with 33-byte digest', [Cert.NodeType.Pruned, new Uint8Array(33)]],
+    ['nested malformed node', [Cert.NodeType.Fork, [Cert.NodeType.Empty], [7]]],
+  ])('rejects %s', async (_, tree) => {
+    await expectMalformed(tree);
+  });
+
+  test('a signed certificate does not verify with a labeled leaf rewritten as pruned', async () => {
+    jest.setSystemTime(parseTimeFromCert(SAMPLE_CERT_BYTES));
+    const certificate = cbor.decode<Cert.Cert>(SAMPLE_CERT_BYTES);
+    const principal = { canisterId: Principal.fromHex('00000000002000000101') };
+
+    // Accept exactly the messages the genuine certificate (and its delegation) are signed over.
+    const signed: Uint8Array[] = [];
+    await Cert.Certificate.create({
+      certificate: SAMPLE_CERT_BYTES,
+      rootKey: hexToBytes(IC_ROOT_KEY),
+      principal,
+      blsVerify: async (_pk, _sig, msg) => (signed.push(msg), true),
+    });
+    const blsVerify = async (_pk: Uint8Array, _sig: Uint8Array, msg: Uint8Array) =>
+      signed.some(m => uint8Equals(m, msg));
+
+    // Rewrite the first labeled leaf other than `time`, keeping the root hash.
+    const rewrite = async (t: Cert.HashTree): Promise<boolean> => {
+      if (t[0] === Cert.NodeType.Fork) {
+        return (await rewrite(t[1])) || rewrite(t[2]);
+      }
+      if (t[0] !== Cert.NodeType.Labeled) {
+        return false;
+      }
+      if (t[2][0] !== Cert.NodeType.Leaf) {
+        return rewrite(t[2]);
+      }
+      if (new TextDecoder().decode(t[1]) === 'time') {
+        return false;
+      }
+      const h = await Cert.reconstruct(t[2]);
+      t[1] = new Uint8Array([...t[1], h[0]]) as Cert.NodeLabel;
+      t[2] = [Cert.NodeType.Pruned, h.slice(1) as Cert.NodeHash];
+      return true;
+    };
+    expect(await rewrite(certificate.tree)).toBe(true);
+
+    await expectHashTreeDecodeError(
+      Cert.Certificate.create({
+        certificate: cbor.encode(certificate),
+        rootKey: hexToBytes(IC_ROOT_KEY),
+        principal,
+        blsVerify,
+      }),
+    );
+  });
 });
