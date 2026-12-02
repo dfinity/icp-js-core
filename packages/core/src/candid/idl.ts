@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/no-unused-vars */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { Principal as PrincipalId } from '#principal';
 import type { JsonValue } from './types.ts';
@@ -68,11 +67,55 @@ function releaseDecodeBudget() {
  */
 function chargeElements(n: number) {
   if (n > decodeElementBudget) {
-    throw new CandidDecodeError(
+    const err = new CandidDecodeError(
       `Decoded value exceeds the allocation budget: tried to allocate ${n} elements with ${decodeElementBudget} remaining`,
     );
+    unrecoverableDecodeErrors.add(err);
+    throw err;
   }
   decodeElementBudget -= n;
+}
+
+/**
+ * Errors that `opt` decoding must propagate instead of coercing to `null`.
+ *
+ * `opt` recovers from a failed decode by rewinding and re-reading the value at
+ * its wire type. That is only sound for a type mismatch. If the decode failed
+ * because a resource limit was hit, or because the bytes are malformed at their
+ * own wire type, then every enclosing `opt` on the stack would catch the same
+ * failure and re-read the remainder of the message again, so a deeply nested
+ * value costs time quadratic in its depth.
+ *
+ * Errors are tagged here rather than wrapped, so callers see them unchanged.
+ */
+const unrecoverableDecodeErrors = new WeakSet<object>();
+
+/**
+ * Coerce a failed `opt` payload decode to `null`: rewind to `checkpoint` and
+ * skip the value at its wire type. Rethrows `e` if it is not a type mismatch.
+ * @param e the error thrown while decoding the `opt` payload
+ * @param b the pipe being decoded
+ * @param checkpoint the position of the payload, from `b.save()`
+ * @param skip reads and discards the payload at its wire type
+ * @returns `[]`, i.e. `null`
+ */
+function recoverOptMismatch(e: any, b: Pipe, checkpoint: Uint8Array, skip: () => unknown): [] {
+  // The decoders are recursive, so a deeply nested value overflows the JS stack:
+  // V8 and JavaScriptCore throw a `RangeError`, SpiderMonkey a non-standard
+  // `InternalError`. No decode path throws either for a type mismatch.
+  if (e instanceof RangeError || e?.name === 'InternalError' || unrecoverableDecodeErrors.has(e)) {
+    throw e;
+  }
+  b.restore(checkpoint);
+  try {
+    skip();
+  } catch (err: any) {
+    // Reading a value at its own wire type cannot be a type mismatch, so the
+    // message is malformed.
+    unrecoverableDecodeErrors.add(err);
+    throw err;
+  }
+  return [];
 }
 
 /**
@@ -1276,13 +1319,11 @@ export class OptClass<T> extends ConstructType<[T] | []> {
             // Attempt to decode a value using the `_type` of the current instance
             const v = this._type.decodeValue(b, wireType._type);
             return [v];
-          } catch (e: any) {
-            // If an error occurs during decoding, restore the Pipe `b` to its previous state
-            b.restore(checkpoint);
-            // Skip the value at the current wire type to advance the Pipe `b` position
-            wireType._type.decodeValue(b, wireType._type);
-            // Return an empty array to indicate a `none` value
-            return [];
+          } catch (e) {
+            // On a type mismatch, rewind, skip the value at its wire type and return `none`
+            return recoverOptMismatch(e, b, checkpoint, () =>
+              wireType._type.decodeValue(b, wireType._type),
+            );
           }
         }
         default:
@@ -1307,13 +1348,9 @@ export class OptClass<T> extends ConstructType<[T] | []> {
       try {
         const v = this._type.decodeValue(b, t);
         return [v];
-      } catch (e: any) {
-        // decoding failed, but this is opt, so return "null", i.e. []
-        b.restore(checkpoint);
-        // skip value at wire type (to advance b)
-        wireType.decodeValue(b, t);
-        // return "null"
-        return [];
+      } catch (e) {
+        // decoding failed, but this is opt, so skip the value at wire type and return "null"
+        return recoverOptMismatch(e, b, checkpoint, () => wireType.decodeValue(b, t));
       }
     }
   }

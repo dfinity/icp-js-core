@@ -262,3 +262,83 @@ describe('the budget is per-decode', () => {
     }
   });
 });
+
+describe('ICPBB-801: `opt` recovery does not re-decode on unrecoverable errors', () => {
+  // type List = opt record { head : nat8; tail : List }
+  const List = IDL.Rec();
+  List.fill(IDL.Opt(IDL.Record({ head: IDL.Nat8, tail: List })));
+
+  /**
+   * Encode `depth` nested `Some { head = 1; tail = ... }` ending in `last`.
+   * @param depth number of `Some` levels
+   * @param last the byte in place of the final opt tag (`0x00` is `None`)
+   */
+  function nestedList(depth: number, last: number): Uint8Array {
+    const none = IDL.encode([List], [[]]);
+    const header = none.subarray(0, none.byteLength - 1);
+    const msg = new Uint8Array(header.byteLength + depth * 2 + 1).fill(0x01);
+    msg.set(header);
+    msg[msg.byteLength - 1] = last;
+    return msg;
+  }
+
+  it('propagates a stack overflow instead of re-decoding at every level', () => {
+    // Before the fix, each `opt` frame caught the `RangeError`, rewound and
+    // decoded the rest of the list again, for seconds, until the allocation
+    // budget ran out.
+    expect(() => IDL.decode([List], nestedList(500_000, 0x00))).toThrow(RangeError);
+  });
+
+  it('propagates a malformed value instead of re-decoding at every level', () => {
+    // Before the fix, the failing skip was caught by each enclosing `opt` in
+    // turn, quadratic in the depth, until the allocation budget ran out.
+    expect(() => IDL.decode([List], nestedList(500, 0x02))).toThrow(/Invalid option value/);
+  });
+
+  it('still decodes a nested value that fits on the stack', () => {
+    const decoded = IDL.decode([List], nestedList(500, 0x00))[0];
+    let depth = 0;
+    for (let node = decoded as [{ tail: unknown }] | []; node.length === 1; depth++) {
+      node = node[0].tail as [{ tail: unknown }] | [];
+    }
+    expect(depth).toBe(500);
+  });
+
+  it('still coerces a type mismatch inside `opt` to `null`', () => {
+    const wire = IDL.Record({ a: IDL.Opt(IDL.Text), b: IDL.Text });
+    const expected = IDL.Record({ a: IDL.Opt(IDL.Nat8), b: IDL.Text });
+    const msg = IDL.encode([wire], [{ a: ['hello'], b: 'world' }]);
+    expect(IDL.decode([expected], msg)[0]).toEqual({ a: [], b: 'world' });
+  });
+
+  it('still coerces a mismatch to `null` when the expected `opt` is nested', () => {
+    // `opt opt nat8` from wire `opt opt text`: the inner `opt` recovers and the
+    // outer one keeps its `Some`.
+    const msg = IDL.encode([IDL.Opt(IDL.Opt(IDL.Text))], [[['hello']]]);
+    expect(IDL.decode([IDL.Opt(IDL.Opt(IDL.Nat8))], msg)[0]).toEqual([[]]);
+  });
+
+  it('propagates allocation-budget exhaustion from inside `opt`', () => {
+    // opt vec null with a 10,000,000-element length: must not become `null`.
+    const msg = parseBlob('DIDL\\02\\6e\\01\\6d\\7f\\01\\00\\01\\80\\ad\\e2\\04');
+    expect(() => IDL.decode([IDL.Opt(IDL.Vec(IDL.Null))], msg)).toThrow(/allocation budget/);
+  });
+
+  it.each([
+    ['RangeError (V8, JavaScriptCore)', () => new RangeError('Maximum call stack size exceeded')],
+    [
+      'InternalError (SpiderMonkey)',
+      () => Object.assign(new Error('too much recursion'), { name: 'InternalError' }),
+    ],
+  ])('propagates a stack overflow reported as %s', (_name, makeError) => {
+    // Simulate the engine's stack-overflow error inside an `opt` payload; it
+    // must surface rather than be coerced to `null` and re-decoded.
+    class OverflowingText extends IDL.TextClass {
+      public override decodeValue(): string {
+        throw makeError();
+      }
+    }
+    const msg = IDL.encode([IDL.Opt(IDL.Text)], [['hello']]);
+    expect(() => IDL.decode([IDL.Opt(new OverflowingText())], msg)).toThrow(makeError().message);
+  });
+});
