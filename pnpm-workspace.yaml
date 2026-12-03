@@ -17,6 +17,14 @@ auditConfig:
     # minimatch globparts DoS, fixed only in 11.x; typedoc needs minimatch 10 (matchOne was removed in 11).
     # Only reached by dev tooling (typedoc, eslint, jest) matching our own glob patterns.
     - GHSA-g3hv-75wg-m249
+    # minimatch escape() mismatch, fixed only in 11.x; typedoc needs minimatch 10 (see above).
+    # Dev tooling only, and none of it calls minimatch.escape().
+    - GHSA-c859-jr93-m5j4
+    # cross-spawn Windows batch-file command injection, reached only via dev tooling:
+    # eslint, and jest (jest-changed-files -> execa 5, which spawns git/hg for --onlyChanged).
+    # Fixed in 7.1.0 (published 2026-11-28), which is still inside minimumReleaseAge;
+    # remove this entry and bump cross-spawn once it can be installed (after 2026-12-05).
+    - GHSA-ghv9-86vm-4v8m
 
 onlyBuiltDependencies:
   - '@dfinity/pic'
