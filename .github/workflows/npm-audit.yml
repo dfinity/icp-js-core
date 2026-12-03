@@ -12,6 +12,7 @@ on:
     paths:
       - '**/package.json'
       - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml' # holds overrides and auditConfig
   # Weekly sweep: catches advisories published against already-installed deps and
   # auto-opens a fix PR, keeping the tree clean independently of PR activity.
   schedule:
