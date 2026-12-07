@@ -20,11 +20,6 @@ auditConfig:
     # minimatch escape() mismatch, fixed only in 11.x; typedoc needs minimatch 10 (see above).
     # Dev tooling only, and none of it calls minimatch.escape().
     - GHSA-c859-jr93-m5j4
-    # cross-spawn Windows batch-file command injection, reached only via dev tooling:
-    # eslint, and jest (jest-changed-files -> execa 5, which spawns git/hg for --onlyChanged).
-    # Fixed in 7.1.0 (published 2026-11-28), which is still inside minimumReleaseAge;
-    # remove this entry and bump cross-spawn once it can be installed (after 2026-12-05).
-    - GHSA-ghv9-86vm-4v8m
 
 onlyBuiltDependencies:
   - '@dfinity/pic'
@@ -41,14 +36,17 @@ overrides:
   body-parser@>=2.0.0 <2.4.0: '>=2.4.0'
   brace-expansion: '>=5.0.12'
   browserslist@<=4.28.6: '>=4.28.7'
+  # cross-spawn 8 is ESM-only and requires node >=22
+  cross-spawn@>=7.0.0 <7.1.1: '>=7.1.1 <8'
   esbuild@>=0.27.3 <0.28.1: '>=0.28.1'
   fflate@>=0.8.0 <0.8.3: '>=0.8.3'
-  # glob 14 still supports node 20
-  glob@>=9.0.0 <=14.0.1: '>=14.0.2'
+  # stay on glob 14 (still supports node 20); consumers here expect glob 10-14
+  glob@>=9.0.0 <=14.0.5: '>=14.0.6 <15'
   handlebars@>=4.0.0 <=4.7.9: '>=4.7.10'
   js-yaml: '>=5.4.1'
   # linkify-it 6 dropped its default export, which markdown-it 14 imports
   linkify-it: '>=5.0.2 <6'
+  minimatch@>=11.0.6 <=11.0.9: '>=11.0.10 <12'
   # stay on markdown-it 14; 15 breaks typedoc together with the linkify-it cap above
   markdown-it@<14.3.3: '>=14.3.3 <15'
   nanoid: '>=5.1.16'
@@ -56,6 +54,8 @@ overrides:
   proxy-addr@>=1.1.0 <2.0.8: '>=2.0.8'
   qs@>=2.2.5 <=6.16.0: '>=6.16.1'
   source-map-js@>=1.0.0 <1.2.2: '>=1.2.2'
+  # test-exclude 6 (via jest's babel-plugin-istanbul 7) depends on glob 7; 7.x has the same API on glob 10+
+  test-exclude@<7: '>=7.0.2 <8'
   # undici 8 requires node >=22.19; CI still runs node 20
   undici@>=7.0.0 <7.30.1: '>=7.30.1 <8'
   vite@>=8.0.0 <=8.1.5: '>=8.1.6'

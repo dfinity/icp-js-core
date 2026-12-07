@@ -46,7 +46,7 @@ jobs:
           token: ${{ steps.generate_token.outputs.token || github.token }}
 
       - name: Setup PNPM
-        uses: dfinity/ci-tools/actions/setup-pnpm@a98f5d0198719ad41ded2f02fa0f5e426102f369 # main
+        uses: ./.github/actions/setup-pnpm
 
       - name: Run pnpm audit
         id: audit
