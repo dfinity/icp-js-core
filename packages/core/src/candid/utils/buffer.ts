@@ -66,7 +66,7 @@ export class PipeArrayBuffer {
       throw new Error('Length cannot exceed buffer length');
     }
     this._buffer = buffer || new Uint8Array(0);
-    this._view = new Uint8Array(this._buffer.buffer, 0, length);
+    this._view = new Uint8Array(this._buffer.buffer, this._buffer.byteOffset, length);
   }
 
   get buffer(): Uint8Array {

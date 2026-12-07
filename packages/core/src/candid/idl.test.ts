@@ -1351,3 +1351,10 @@ describe('descriptive decoding error messages', () => {
     );
   });
 });
+
+test('decode a message held in a subarray', () => {
+  const msg = IDL.encode([IDL.Text], ['hello']);
+  const backing = new Uint8Array(msg.byteLength + 8);
+  backing.set(msg, 4);
+  expect(IDL.decode([IDL.Text], backing.subarray(4, 4 + msg.byteLength))).toEqual(['hello']);
+});
