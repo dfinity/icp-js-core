@@ -342,3 +342,85 @@ describe('`opt` recovery does not re-decode on unrecoverable errors', () => {
     expect(() => IDL.decode([IDL.Opt(new OverflowingText())], msg)).toThrow(makeError().message);
   });
 });
+
+describe('unused type table entries are validated but not built', () => {
+  /**
+   * A message whose type table holds `count` copies of `record {}` (two bytes
+   * each, never referenced), followed by the given value types and values.
+   * @param count number of unused `record {}` entries
+   * @param types the value type list, already encoded
+   * @param values the encoded values
+   */
+  function unusedTable(count: number, types: number[] = [0x00], values: number[] = []) {
+    const len: number[] = [];
+    let n = count;
+    do {
+      len.push((n & 0x7f) | (n > 0x7f ? 0x80 : 0));
+      n >>>= 7;
+    } while (n > 0);
+    const head = [0x44, 0x49, 0x44, 0x4c, ...len];
+    const msg = new Uint8Array(head.length + 2 * count + types.length + values.length);
+    msg.set(head);
+    for (let i = 0; i < count; i++) {
+      msg[head.length + 2 * i] = 0x6c;
+    }
+    msg.set([...types, ...values], head.length + 2 * count);
+    return msg;
+  }
+
+  /** The id the next `IDL.Rec()` will get, so tests can count how many were made. */
+  function nextRecId(): number {
+    return Number(IDL.Rec().name.slice('rec_'.length)) + 1;
+  }
+
+  it('does not build entries that no value refers to', () => {
+    // 200,000 unused entries: building them took ~100x the wire size in heap.
+    const msg = unusedTable(200_000);
+    const before = nextRecId();
+    expect(IDL.decode([], msg)).toEqual([]);
+    // Only the probe `IDL.Rec()` in `nextRecId` itself was created.
+    expect(nextRecId() - before).toBe(1);
+  });
+
+  it('decodes a value that follows a large unused table', () => {
+    // `() -> (int64)`, the shape of Candid UI's `__get_cycles`.
+    const msg = unusedTable(200_000, [0x01, 0x74], [0x2a, 0, 0, 0, 0, 0, 0, 0]);
+    expect(IDL.decode([IDL.Int64], msg)).toEqual([42n]);
+  });
+
+  it('builds only the reachable entries', () => {
+    // Table: 0 = record {}, 1 = vec 2, 2 = opt nat8, 3 = record {} ; value: vec opt nat8.
+    const msg = parseBlob('DIDL\\04\\6c\\00\\6d\\02\\6e\\7b\\6c\\00\\01\\01\\01\\01\\07');
+    const before = nextRecId();
+    expect(IDL.decode([IDL.Vec(IDL.Opt(IDL.Nat8))], msg)).toEqual([[[7]]]);
+    expect(nextRecId() - before).toBe(3);
+  });
+
+  it('rejects an out-of-range reference in an unused entry', () => {
+    // 0 = vec 5 (no such entry), unused; no values.
+    expect(() => IDL.decode([], parseBlob('DIDL\\01\\6d\\05\\00'))).toThrow(
+      /type index out of range/,
+    );
+  });
+
+  it('rejects an illegal primitive in an unused entry', () => {
+    // 0 = vec <-30>, unused; no values.
+    expect(() => IDL.decode([], parseBlob('DIDL\\01\\6d\\62\\00'))).toThrow(
+      /future value not supported/,
+    );
+  });
+
+  it('rejects a service with a non-function method in an unused entry', () => {
+    // 0 = service { "a": nat }, unused; no values.
+    expect(() => IDL.decode([], parseBlob('DIDL\\01\\69\\01\\01a\\7d\\00'))).toThrow(
+      /services can only contain functions/,
+    );
+  });
+
+  it('charges a declared table length before reading it', () => {
+    // A table length of 2^28 in a 12-byte message.
+    expect(() => IDL.decode([], parseBlob('DIDL\\80\\80\\80\\80\\01\\6c\\00\\00'))).toThrow(
+      /allocation budget/,
+    );
+  });
+});
