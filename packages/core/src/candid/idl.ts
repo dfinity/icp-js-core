@@ -2240,11 +2240,20 @@ export function decode(retTypes: Type[], bytes: Uint8Array): JsonValue[] {
    * Read one type table entry.
    * @param pipe positioned at the entry
    * @param len the number of entries in the table, to range-check references
-   * @param validate whether this is the first read of the entry: its counts are
-   *   charged against the decode budget and its references checked only then.
-   * @returns the entry's type code and its contents
+   * @param validate whether this is the validating first read of the entry. Its
+   *   counts are charged against the decode budget and its references checked
+   *   only then, and its contents are not kept, so that validating an entry that
+   *   no value refers to allocates nothing in proportion to its size.
+   * @param onServiceMethod when validating, called with each service method's
+   *   type reference, which can only be checked once the whole table is read
+   * @returns the entry's type code, and its contents unless validating
    */
-  function readTypeTableEntry(pipe: Pipe, len: number, validate: boolean): [IDLTypeIds, any] {
+  function readTypeTableEntry(
+    pipe: Pipe,
+    len: number,
+    validate: boolean,
+    onServiceMethod?: (t: number) => void,
+  ): [IDLTypeIds, any] {
     const charge = (n: number) => {
       if (validate) {
         chargeElements(n);
@@ -2286,7 +2295,9 @@ export function decode(retTypes: Type[], bytes: Uint8Array): JsonValue[] {
           }
           prevHash = hash;
           const t = readTypeRef();
-          fields.push([hash, t]);
+          if (!validate) {
+            fields.push([hash, t]);
+          }
         }
         return [ty, fields];
       }
@@ -2295,34 +2306,44 @@ export function decode(retTypes: Type[], bytes: Uint8Array): JsonValue[] {
         let argLength = Number(lebDecode(pipe));
         charge(argLength);
         while (argLength--) {
-          args.push(readTypeRef());
+          const t = readTypeRef();
+          if (!validate) {
+            args.push(t);
+          }
         }
         const returnValues = [];
         let returnValuesLength = Number(lebDecode(pipe));
         charge(returnValuesLength);
         while (returnValuesLength--) {
-          returnValues.push(readTypeRef());
+          const t = readTypeRef();
+          if (!validate) {
+            returnValues.push(t);
+          }
         }
         const annotations = [];
         let annotationLength = Number(lebDecode(pipe));
         charge(annotationLength);
         while (annotationLength--) {
           const annotation = Number(lebDecode(pipe));
+          let mode: string;
           switch (annotation) {
             case 1: {
-              annotations.push('query');
+              mode = 'query';
               break;
             }
             case 2: {
-              annotations.push('oneway');
+              mode = 'oneway';
               break;
             }
             case 3: {
-              annotations.push('composite_query');
+              mode = 'composite_query';
               break;
             }
             default:
               throw new Error('unknown annotation');
+          }
+          if (!validate) {
+            annotations.push(mode);
           }
         }
         return [ty, [args, returnValues, annotations]];
@@ -2333,9 +2354,13 @@ export function decode(retTypes: Type[], bytes: Uint8Array): JsonValue[] {
         const methods = [];
         while (servLength--) {
           const nameLength = Number(lebDecode(pipe));
-          const funcName = new TextDecoder().decode(safeRead(pipe, nameLength));
+          const name = safeRead(pipe, nameLength);
           const funcType = readTypeRef();
-          methods.push([funcName, funcType]);
+          if (validate) {
+            onServiceMethod?.(funcType);
+          } else {
+            methods.push([new TextDecoder().decode(name), funcType]);
+          }
         }
         return [ty, methods];
       }
@@ -2362,9 +2387,12 @@ export function decode(retTypes: Type[], bytes: Uint8Array): JsonValue[] {
     const kinds = new Int8Array(len);
     const offsets = new Uint32Array(len);
     const tableStart = b.save();
+    // One number per service method, each of which takes at least two wire bytes.
+    const serviceMethods: number[] = [];
+    const onServiceMethod = (t: number) => serviceMethods.push(t);
     for (let i = 0; i < len; i++) {
       offsets[i] = tableStart.byteLength - b.byteLength;
-      kinds[i] = readTypeTableEntry(b, len, true)[0];
+      kinds[i] = readTypeTableEntry(b, len, true, onServiceMethod)[0];
     }
     const readEntry = (i: number) => {
       const pipe = new Pipe();
@@ -2374,13 +2402,9 @@ export function decode(retTypes: Type[], bytes: Uint8Array): JsonValue[] {
 
     // Services can only contain functions. Checked over the whole table, as
     // building every entry would, but without building them.
-    for (let i = 0; i < len; i++) {
-      if (kinds[i] === IDLTypeIds.Service) {
-        for (const [, typeRef] of readEntry(i)[1] as Array<[string, number]>) {
-          if (typeRef < 0 || kinds[typeRef] !== IDLTypeIds.Func) {
-            throw new Error('Illegal service definition: services can only contain functions');
-          }
-        }
+    for (const typeRef of serviceMethods) {
+      if (typeRef < 0 || kinds[typeRef] !== IDLTypeIds.Func) {
+        throw new Error('Illegal service definition: services can only contain functions');
       }
     }
 

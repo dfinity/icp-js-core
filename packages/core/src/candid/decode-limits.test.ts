@@ -396,6 +396,42 @@ describe('unused type table entries are validated but not built', () => {
     expect(nextRecId() - before).toBe(3);
   });
 
+  it('accepts an unused service whose method is a func defined later', () => {
+    // 0 = service { "a": 1 }, 1 = func () -> () query; both unused, no values.
+    expect(IDL.decode([], parseBlob('DIDL\\02\\69\\01\\01a\\01\\6a\\00\\00\\01\\01\\00'))).toEqual(
+      [],
+    );
+  });
+
+  it('validates a large unused record without keeping its fields', () => {
+    // One unused `record { 0: null; 1: null; ... }` with 100,000 fields.
+    const count = 100_000;
+    const fields: number[] = [];
+    for (let i = 0; i < count; i++) {
+      for (let n = i; ; n >>>= 7) {
+        fields.push((n & 0x7f) | (n > 0x7f ? 0x80 : 0));
+        if (n <= 0x7f) {
+          break;
+        }
+      }
+      fields.push(0x7f);
+    }
+    const msg = Uint8Array.from([
+      0x44,
+      0x49,
+      0x44,
+      0x4c,
+      0x01,
+      0x6c,
+      0xa0,
+      0x8d,
+      0x06,
+      ...fields,
+      0x00,
+    ]);
+    expect(IDL.decode([], msg)).toEqual([]);
+  });
+
   it('rejects an out-of-range reference in an unused entry', () => {
     // 0 = vec 5 (no such entry), unused; no values.
     expect(() => IDL.decode([], parseBlob('DIDL\\01\\6d\\05\\00'))).toThrow(
