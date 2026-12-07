@@ -1,0 +1,35 @@
+# Local copy of dfinity/ci-tools/actions/setup-pnpm, with its actions bumped to releases that run
+# on Node.js 24 (the ci-tools version pins Node.js 20 releases, which GitHub has deprecated).
+name: Setup pnpm
+description: 'Sets up pnpm and Node.js, then installs dependencies from the frozen lockfile.'
+
+inputs:
+  node_version_file:
+    description: 'Set a node version file to determine the Node.js version to use'
+    required: false
+    default: .node-version
+
+  node_version:
+    description: 'Set a specific Node.js version to use'
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Install pnpm
+      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      with:
+        run_install: false
+
+    - name: Install Node.js
+      uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      with:
+        node-version: ${{ inputs.node_version }}
+        node-version-file: ${{ inputs.node_version_file }}
+        registry-url: 'https://registry.npmjs.org'
+        cache: pnpm
+
+    - name: Install dependencies
+      shell: bash
+      run: pnpm i --frozen-lockfile
