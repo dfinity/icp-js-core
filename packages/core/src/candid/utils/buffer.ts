@@ -66,7 +66,7 @@ export class PipeArrayBuffer {
       throw new Error('Length cannot exceed buffer length');
     }
     this._buffer = buffer || new Uint8Array(0);
-    this._view = new Uint8Array(this._buffer.buffer, 0, length);
+    this._view = new Uint8Array(this._buffer.buffer, this._buffer.byteOffset, length);
   }
 
   get buffer(): Uint8Array {
@@ -106,7 +106,10 @@ export class PipeArrayBuffer {
       throw new Error('Buffer must be a Uint8Array');
     }
     const offset = this._view.byteLength;
-    if (this._view.byteOffset + this._view.byteLength + buf.byteLength >= this._buffer.byteLength) {
+    // `_view.byteOffset` is absolute in the underlying `ArrayBuffer`, while
+    // `_buffer` may itself be a view that starts part-way into it.
+    const viewEnd = this._view.byteOffset - this._buffer.byteOffset + this._view.byteLength;
+    if (viewEnd + buf.byteLength >= this._buffer.byteLength) {
       // Alloc grow the view to include the new bytes.
       this.alloc(buf.byteLength);
     } else {

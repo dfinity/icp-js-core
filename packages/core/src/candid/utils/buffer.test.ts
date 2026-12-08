@@ -76,6 +76,33 @@ describe('PipeArrayBuffer', () => {
     );
   });
 
+  test('reads a subarray from its own offset', () => {
+    const backing = new Uint8Array([1, 2, 3, 4, 5, 6]);
+    const pipe = new PipeArrayBuffer(backing.subarray(2, 5));
+    expect(pipe.byteLength).toBe(3);
+    expect([...pipe.read(3)]).toEqual([3, 4, 5]);
+  });
+
+  test('writes to a subarray without touching bytes outside it', () => {
+    const backing = new Uint8Array([1, 2, 3, 4, 5, 6]);
+    const pipe = new PipeArrayBuffer(backing.subarray(2, 4), 0);
+    pipe.write(new Uint8Array([7, 8, 9]));
+    expect([...pipe.buffer]).toEqual([7, 8, 9]);
+    // The pipe outgrew its two bytes, so it must have reallocated rather than
+    // spill into the caller's bytes after the subarray.
+    expect([...backing]).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
+  test('writes in place into a subarray that has room', () => {
+    const backing = new Uint8Array(1024);
+    const pipe = new PipeArrayBuffer(backing.subarray(512), 0);
+    pipe.write(new Uint8Array([7, 8, 9]));
+    expect([...pipe.buffer]).toEqual([7, 8, 9]);
+    // Written into the subarray's own bytes, not into a reallocated buffer.
+    expect([...backing.subarray(512, 515)]).toEqual([7, 8, 9]);
+    expect(backing.subarray(0, 512).every(b => b === 0)).toBe(true);
+  });
+
   test('readUint8 with empty buffer', () => {
     const pipe = new PipeArrayBuffer(new Uint8Array(0));
     expect(pipe.readUint8()).toBeUndefined();

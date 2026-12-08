@@ -2190,235 +2190,361 @@ export function decode(retTypes: Type[], bytes: Uint8Array): JsonValue[] {
     throw new Error(`Wrong magic number: ${JSON.stringify(magic)}`);
   }
 
-  function readTypeTable(pipe: Pipe): [Array<[IDLTypeIds, any]>, number[]] {
-    const typeTable: Array<[IDLTypeIds, any]> = [];
-    const len = Number(lebDecode(pipe));
-
-    for (let i = 0; i < len; i++) {
-      const ty = Number(slebDecode(pipe));
-      switch (ty) {
-        case IDLTypeIds.Opt:
-        case IDLTypeIds.Vector: {
-          const t = Number(slebDecode(pipe));
-          typeTable.push([ty, t]);
-          break;
-        }
-        case IDLTypeIds.Record:
-        case IDLTypeIds.Variant: {
-          const fields = [];
-          let objectLength = Number(lebDecode(pipe));
-          let prevHash;
-          while (objectLength--) {
-            const hash = Number(lebDecode(pipe));
-            if (hash >= Math.pow(2, 32)) {
-              throw new Error('field id out of 32-bit range');
-            }
-            if (typeof prevHash === 'number' && prevHash >= hash) {
-              throw new Error('field id collision or not sorted');
-            }
-            prevHash = hash;
-            const t = Number(slebDecode(pipe));
-            fields.push([hash, t]);
-          }
-          typeTable.push([ty, fields]);
-          break;
-        }
-        case IDLTypeIds.Func: {
-          const args = [];
-          let argLength = Number(lebDecode(pipe));
-          while (argLength--) {
-            args.push(Number(slebDecode(pipe)));
-          }
-          const returnValues = [];
-          let returnValuesLength = Number(lebDecode(pipe));
-          while (returnValuesLength--) {
-            returnValues.push(Number(slebDecode(pipe)));
-          }
-          const annotations = [];
-          let annotationLength = Number(lebDecode(pipe));
-          while (annotationLength--) {
-            const annotation = Number(lebDecode(pipe));
-            switch (annotation) {
-              case 1: {
-                annotations.push('query');
-                break;
-              }
-              case 2: {
-                annotations.push('oneway');
-                break;
-              }
-              case 3: {
-                annotations.push('composite_query');
-                break;
-              }
-              default:
-                throw new Error('unknown annotation');
-            }
-          }
-          typeTable.push([ty, [args, returnValues, annotations]]);
-          break;
-        }
-        case IDLTypeIds.Service: {
-          let servLength = Number(lebDecode(pipe));
-          const methods = [];
-          while (servLength--) {
-            const nameLength = Number(lebDecode(pipe));
-            const funcName = new TextDecoder().decode(safeRead(pipe, nameLength));
-            const funcType = slebDecode(pipe);
-            methods.push([funcName, funcType]);
-          }
-          typeTable.push([ty, methods]);
-          break;
-        }
-        default:
-          throw new Error(`Illegal op_code: ${ty}`);
-      }
-    }
-
-    const rawList: number[] = [];
-    const length = Number(lebDecode(pipe));
-    for (let i = 0; i < length; i++) {
-      rawList.push(Number(slebDecode(pipe)));
-    }
-    return [typeTable, rawList];
-  }
-  const [rawTable, rawTypes] = readTypeTable(b);
-  if (rawTypes.length < retTypes.length) {
-    throw new Error('Wrong number of return values');
-  }
-
-  const table: RecClass[] = rawTable.map(_ => Rec());
-  function getType(t: number): Type {
+  function getPrimitiveType(t: number): Type {
     if (t < -24) {
       throw new Error('future value not supported');
     }
-    if (t < 0) {
-      switch (t) {
-        case -1:
-          return Null;
-        case -2:
-          return Bool;
-        case -3:
-          return Nat;
-        case -4:
-          return Int;
-        case -5:
-          return Nat8;
-        case -6:
-          return Nat16;
-        case -7:
-          return Nat32;
-        case -8:
-          return Nat64;
-        case -9:
-          return Int8;
-        case -10:
-          return Int16;
-        case -11:
-          return Int32;
-        case -12:
-          return Int64;
-        case -13:
-          return Float32;
-        case -14:
-          return Float64;
-        case -15:
-          return Text;
-        case -16:
-          return Reserved;
-        case -17:
-          return Empty;
-        case -24:
-          return Principal;
-        default:
-          throw new Error(`Illegal op_code: ${t}`);
-      }
+    switch (t) {
+      case -1:
+        return Null;
+      case -2:
+        return Bool;
+      case -3:
+        return Nat;
+      case -4:
+        return Int;
+      case -5:
+        return Nat8;
+      case -6:
+        return Nat16;
+      case -7:
+        return Nat32;
+      case -8:
+        return Nat64;
+      case -9:
+        return Int8;
+      case -10:
+        return Int16;
+      case -11:
+        return Int32;
+      case -12:
+        return Int64;
+      case -13:
+        return Float32;
+      case -14:
+        return Float64;
+      case -15:
+        return Text;
+      case -16:
+        return Reserved;
+      case -17:
+        return Empty;
+      case -24:
+        return Principal;
+      default:
+        throw new Error(`Illegal op_code: ${t}`);
     }
-    if (t >= rawTable.length) {
-      throw new Error('type index out of range');
-    }
-    return table[t];
   }
-  function buildType(entry: [IDLTypeIds, any]): Type {
-    switch (entry[0]) {
+
+  /**
+   * Read one type table entry.
+   * @param pipe positioned at the entry
+   * @param len the number of entries in the table, to range-check references
+   * @param validate whether this is the validating first read of the entry. Its
+   *   counts are charged against the decode budget and its references checked
+   *   only then, and its contents are not kept, so that validating an entry that
+   *   no value refers to allocates nothing in proportion to its size.
+   * @param onServiceMethod when validating, called with each service method's
+   *   type reference, which can only be checked once the whole table is read
+   * @returns the entry's type code, and its contents unless validating
+   */
+  function readTypeTableEntry(
+    pipe: Pipe,
+    len: number,
+    validate: boolean,
+    onServiceMethod?: (t: number) => void,
+  ): [IDLTypeIds, any] {
+    const charge = (n: number) => {
+      if (validate) {
+        chargeElements(n);
+      }
+    };
+    const readTypeRef = (): number => {
+      const t = Number(slebDecode(pipe));
+      if (validate) {
+        if (t >= len) {
+          throw new Error('type index out of range');
+        }
+        if (t < 0) {
+          getPrimitiveType(t);
+        }
+      }
+      return t;
+    };
+
+    const ty = Number(slebDecode(pipe));
+    switch (ty) {
+      case IDLTypeIds.Opt:
       case IDLTypeIds.Vector: {
-        const ty = getType(entry[1]);
-        return Vec(ty);
+        const t = readTypeRef();
+        return [ty, t];
       }
-      case IDLTypeIds.Opt: {
-        const ty = getType(entry[1]);
-        return Opt(ty);
-      }
-      case IDLTypeIds.Record: {
-        const fields: Record<string, Type> = {};
-        for (const [hash, ty] of entry[1]) {
-          const name = `_${hash}_`;
-          fields[name] = getType(ty);
-        }
-        const record = Record(fields);
-        const tuple = record.tryAsTuple();
-        if (Array.isArray(tuple)) {
-          return Tuple(...tuple);
-        }
-        return record;
-      }
+      case IDLTypeIds.Record:
       case IDLTypeIds.Variant: {
-        const fields: Record<string, Type> = {};
-        for (const [hash, ty] of entry[1]) {
-          const name = `_${hash}_`;
-          fields[name] = getType(ty);
+        const fields = [];
+        let objectLength = Number(lebDecode(pipe));
+        charge(objectLength);
+        let prevHash;
+        while (objectLength--) {
+          const hash = Number(lebDecode(pipe));
+          if (hash >= Math.pow(2, 32)) {
+            throw new Error('field id out of 32-bit range');
+          }
+          if (typeof prevHash === 'number' && prevHash >= hash) {
+            throw new Error('field id collision or not sorted');
+          }
+          prevHash = hash;
+          const t = readTypeRef();
+          if (!validate) {
+            fields.push([hash, t]);
+          }
         }
-        return Variant(fields);
+        return [ty, fields];
       }
       case IDLTypeIds.Func: {
-        const [args, returnValues, annotations] = entry[1];
-        return Func(
-          args.map((t: number) => getType(t)),
-          returnValues.map((t: number) => getType(t)),
-          annotations,
-        );
+        const args = [];
+        let argLength = Number(lebDecode(pipe));
+        charge(argLength);
+        while (argLength--) {
+          const t = readTypeRef();
+          if (!validate) {
+            args.push(t);
+          }
+        }
+        const returnValues = [];
+        let returnValuesLength = Number(lebDecode(pipe));
+        charge(returnValuesLength);
+        while (returnValuesLength--) {
+          const t = readTypeRef();
+          if (!validate) {
+            returnValues.push(t);
+          }
+        }
+        const annotations = [];
+        let annotationLength = Number(lebDecode(pipe));
+        charge(annotationLength);
+        while (annotationLength--) {
+          const annotation = Number(lebDecode(pipe));
+          let mode: string;
+          switch (annotation) {
+            case 1: {
+              mode = 'query';
+              break;
+            }
+            case 2: {
+              mode = 'oneway';
+              break;
+            }
+            case 3: {
+              mode = 'composite_query';
+              break;
+            }
+            default:
+              throw new Error('unknown annotation');
+          }
+          if (!validate) {
+            annotations.push(mode);
+          }
+        }
+        return [ty, [args, returnValues, annotations]];
       }
       case IDLTypeIds.Service: {
-        const rec: Record<string, FuncClass> = {};
-        const methods = entry[1] as [[string, number]];
-        for (const [name, typeRef] of methods) {
-          let type: Type | undefined = getType(typeRef);
-
-          if (type instanceof RecClass) {
-            // unpack reference type
-            type = type.getType();
+        let servLength = Number(lebDecode(pipe));
+        charge(servLength);
+        const methods = [];
+        while (servLength--) {
+          const nameLength = Number(lebDecode(pipe));
+          const name = safeRead(pipe, nameLength);
+          const funcType = readTypeRef();
+          if (validate) {
+            onServiceMethod?.(funcType);
+          } else {
+            methods.push([new TextDecoder().decode(name), funcType]);
           }
-          if (!(type instanceof FuncClass)) {
-            throw new Error('Illegal service definition: services can only contain functions');
-          }
-          rec[name] = type;
         }
-        return Service(rec);
+        return [ty, methods];
       }
       default:
-        throw new Error(`Illegal op_code: ${entry[0]}`);
+        throw new Error(`Illegal op_code: ${ty}`);
     }
   }
-
-  rawTable.forEach((entry, i) => {
-    // Process function type first, so that we can construct the correct service type
-    if (entry[0] === IDLTypeIds.Func) {
-      const t = buildType(entry);
-      table[i].fill(t);
-    }
-  });
-  rawTable.forEach((entry, i) => {
-    if (entry[0] !== IDLTypeIds.Func) {
-      const t = buildType(entry);
-      table[i].fill(t);
-    }
-  });
 
   resetSubtypeCache();
   try {
     // Reset and release are paired around this block so that every path out of
-    // it, including a throw from `getType`, restores the budget.
+    // it, including a throw while reading the type table, restores the budget.
+    // The budget is reset before the type table is read, so that the table's own
+    // counts are charged against it.
     resetDecodeBudget(bytes.byteLength);
+
+    // Read and validate the whole type table, but keep only each entry's type
+    // code and position. A type table entry such as `record {}` takes two bytes
+    // on the wire, while its parsed and built form takes hundreds of bytes of
+    // heap. Keeping every entry would let a message amplify its own size by
+    // orders of magnitude with entries that no value refers to.
+    const len = Number(lebDecode(b));
+    chargeElements(len);
+    const kinds = new Int8Array(len);
+    const offsets = new Uint32Array(len);
+    const tableStart = b.save();
+    // One number per service method, each of which takes at least two wire bytes.
+    const serviceMethods: number[] = [];
+    const onServiceMethod = (t: number) => serviceMethods.push(t);
+    for (let i = 0; i < len; i++) {
+      offsets[i] = tableStart.byteLength - b.byteLength;
+      kinds[i] = readTypeTableEntry(b, len, true, onServiceMethod)[0];
+    }
+    const readEntry = (i: number) => {
+      const pipe = new Pipe();
+      pipe.restore(tableStart.subarray(offsets[i]));
+      return readTypeTableEntry(pipe, len, false);
+    };
+
+    // Services can only contain functions. Checked over the whole table, as
+    // building every entry would, but without building them.
+    for (const typeRef of serviceMethods) {
+      if (typeRef < 0 || kinds[typeRef] !== IDLTypeIds.Func) {
+        throw new Error('Illegal service definition: services can only contain functions');
+      }
+    }
+
+    const rawTypes: number[] = [];
+    const rawTypesLength = Number(lebDecode(b));
+    chargeElements(rawTypesLength);
+    for (let i = 0; i < rawTypesLength; i++) {
+      const t = Number(slebDecode(b));
+      if (t >= len) {
+        throw new Error('type index out of range');
+      }
+      if (t < 0) {
+        getPrimitiveType(t);
+      }
+      rawTypes.push(t);
+    }
+    if (rawTypes.length < retTypes.length) {
+      throw new Error('Wrong number of return values');
+    }
+
+    // Parse only the entries reachable from the value types.
+    const rawTable = new Map<number, [IDLTypeIds, any]>();
+    const stack = [...rawTypes];
+    for (let i = stack.pop(); i !== undefined; i = stack.pop()) {
+      // Negative indices are primitive types, which have no table entry.
+      if (i < 0 || rawTable.has(i)) {
+        continue;
+      }
+      const entry = readEntry(i);
+      rawTable.set(i, entry);
+      switch (entry[0]) {
+        case IDLTypeIds.Opt:
+        case IDLTypeIds.Vector: {
+          stack.push(entry[1]);
+          break;
+        }
+        case IDLTypeIds.Record:
+        case IDLTypeIds.Variant:
+        case IDLTypeIds.Service: {
+          for (const [, t] of entry[1]) {
+            stack.push(t);
+          }
+          break;
+        }
+        case IDLTypeIds.Func: {
+          const [args, returnValues] = entry[1];
+          for (const t of [...args, ...returnValues]) {
+            stack.push(t);
+          }
+          break;
+        }
+      }
+    }
+    // Create the placeholders in table order, as building every entry would.
+    const reachable = [...rawTable].sort(([x], [y]) => x - y);
+    const table = new Map<number, RecClass>(reachable.map(([i]) => [i, Rec()]));
+
+    function getType(t: number): Type {
+      if (t < 0) {
+        return getPrimitiveType(t);
+      }
+      const rec = table.get(t);
+      if (rec === undefined) {
+        throw new Error('type index out of range');
+      }
+      return rec;
+    }
+    function buildType(entry: [IDLTypeIds, any]): Type {
+      switch (entry[0]) {
+        case IDLTypeIds.Vector: {
+          const ty = getType(entry[1]);
+          return Vec(ty);
+        }
+        case IDLTypeIds.Opt: {
+          const ty = getType(entry[1]);
+          return Opt(ty);
+        }
+        case IDLTypeIds.Record: {
+          const fields: Record<string, Type> = {};
+          for (const [hash, ty] of entry[1]) {
+            const name = `_${hash}_`;
+            fields[name] = getType(ty);
+          }
+          const record = Record(fields);
+          const tuple = record.tryAsTuple();
+          if (Array.isArray(tuple)) {
+            return Tuple(...tuple);
+          }
+          return record;
+        }
+        case IDLTypeIds.Variant: {
+          const fields: Record<string, Type> = {};
+          for (const [hash, ty] of entry[1]) {
+            const name = `_${hash}_`;
+            fields[name] = getType(ty);
+          }
+          return Variant(fields);
+        }
+        case IDLTypeIds.Func: {
+          const [args, returnValues, annotations] = entry[1];
+          return Func(
+            args.map((t: number) => getType(t)),
+            returnValues.map((t: number) => getType(t)),
+            annotations,
+          );
+        }
+        case IDLTypeIds.Service: {
+          const rec: Record<string, FuncClass> = {};
+          const methods = entry[1] as [[string, number]];
+          for (const [name, typeRef] of methods) {
+            let type: Type | undefined = getType(typeRef);
+
+            if (type instanceof RecClass) {
+              // unpack reference type
+              type = type.getType();
+            }
+            if (!(type instanceof FuncClass)) {
+              throw new Error('Illegal service definition: services can only contain functions');
+            }
+            rec[name] = type;
+          }
+          return Service(rec);
+        }
+        default:
+          throw new Error(`Illegal op_code: ${entry[0]}`);
+      }
+    }
+
+    // Process function types first, so that we can construct the correct service type
+    for (const [i, entry] of reachable) {
+      if (entry[0] === IDLTypeIds.Func) {
+        table.get(i)?.fill(buildType(entry));
+      }
+    }
+    for (const [i, entry] of reachable) {
+      if (entry[0] !== IDLTypeIds.Func) {
+        table.get(i)?.fill(buildType(entry));
+      }
+    }
+
     const types = rawTypes.map(t => getType(t));
 
     const output = retTypes.map((t, i) => {
