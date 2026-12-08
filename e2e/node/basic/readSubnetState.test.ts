@@ -1,4 +1,4 @@
-import { HttpAgent } from '@icp-sdk/core/agent';
+import { HttpAgent, check_canister_ranges } from '@icp-sdk/core/agent';
 import { Principal } from '@icp-sdk/core/principal';
 import { describe, it, expect, vi } from 'vitest';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
@@ -18,14 +18,31 @@ const createMainnetAgent = async () => {
 describe('getSubnetIdFromCanister', () => {
   it('should get the subnet ID for a canister', async () => {
     const agent = await createMainnetAgent();
-    const expectedSubnetId = 'pae4o-o6dxf-xki7q-ezclx-znyd6-fnk6w-vkv5z-5lfwh-xym2i-otrrw-fqe';
+    const canisterId = Principal.fromText(WHOAMI_CANISTER);
 
-    const subnetId1 = await agent.getSubnetIdFromCanister(WHOAMI_CANISTER);
-    expect(subnetId1.toText()).toEqual(expectedSubnetId);
+    const subnetId = await agent.getSubnetIdFromCanister(WHOAMI_CANISTER);
 
-    // This also ensures that two calls with the same canister ID return the same subnet ID
-    const subnetId2 = await agent.getSubnetIdFromCanister(Principal.fromText(WHOAMI_CANISTER));
-    expect(subnetId2.toText()).toEqual(expectedSubnetId);
+    // Two calls with the same canister ID, as text or as a Principal, return the same subnet ID
+    const subnetId2 = await agent.getSubnetIdFromCanister(canisterId);
+    expect(subnetId2.toText()).toEqual(subnetId.toText());
+
+    // The canister's subnet is not pinned: subnet splitting and merging can move a canister to a
+    // different subnet. Instead, check that the returned subnet's own certified canister ranges
+    // contain the canister.
+    const { verifiedCertificate } = await agent.readState(
+      { subnetId },
+      { paths: [[utf8ToBytes('canister_ranges'), subnetId.toUint8Array()]] },
+    );
+    const tree = verifiedCertificate.cert.tree;
+    expect(check_canister_ranges({ canisterId, subnetId, tree })).toBe(true);
+    // A canister that lives on the root subnet is not in this subnet's ranges.
+    expect(
+      check_canister_ranges({
+        canisterId: Principal.fromText(NNS_GOVERNANCE_CANISTER),
+        subnetId,
+        tree,
+      }),
+    ).toBe(false);
   });
 
   it('should get the subnet ID for a canister in the root subnet', async () => {
