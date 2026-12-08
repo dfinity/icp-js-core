@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fix
+
+- **candid**: validate but do not build unreferenced type table entries (#1434)
+
 ## v6.1.4 (2026-12-03)
 
 ### Fix
