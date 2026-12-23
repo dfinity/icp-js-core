@@ -1155,6 +1155,13 @@ export class VecClass<T> extends ConstructType<T[]> {
     }
     const len = readLen(b);
 
+    // The fixed-width branches below read the elements in bulk at the expected
+    // width, so the element type on the wire has to be checked here. An empty
+    // `vec` has no element to mismatch and is accepted whatever its element type.
+    if (len > 0 && (this._type instanceof FixedNatClass || this._type instanceof FixedIntClass)) {
+      this._type.checkType(vec._type);
+    }
+
     if (this._type instanceof FixedNatClass) {
       if (this._type._bits == 8) {
         return new Uint8Array(safeRead(b, len)) as unknown as T[];
