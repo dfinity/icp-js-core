@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fix
+
+- **candid**: decode `nat` values as `int` (#1440)
+- **candid**: check the element type when decoding fixed-width vecs (#1439)
+- **candid**: validate but do not build unreferenced type table entries (#1434)
+
 ## v6.1.4 (2026-12-03)
 
 ### Fix
