@@ -1358,3 +1358,72 @@ test('decode a message held in a subarray', () => {
   backing.set(msg, 4);
   expect(IDL.decode([IDL.Text], backing.subarray(4, 4 + msg.byteLength))).toEqual(['hello']);
 });
+
+describe('IDL vec of fixed-width numbers', () => {
+  const fixedWidthTypes = [
+    { type: IDL.Nat8, values: [1, 2, 3, 4, 5, 6, 7, 8], array: Uint8Array },
+    { type: IDL.Nat16, values: [1, 2, 3, 4], array: Uint16Array },
+    { type: IDL.Nat32, values: [1, 2], array: Uint32Array },
+    { type: IDL.Nat64, values: [1n, 2n], array: BigUint64Array },
+    { type: IDL.Int8, values: [-1, 2, 3, 4, 5, 6, 7, 8], array: Int8Array },
+    { type: IDL.Int16, values: [-1, 2, 3, 4], array: Int16Array },
+    { type: IDL.Int32, values: [-1, 2], array: Int32Array },
+    { type: IDL.Int64, values: [-1n, 2n], array: BigInt64Array },
+  ];
+  const otherTypes: { type: IDL.Type; values: unknown[] }[] = [
+    { type: IDL.Nat, values: [1n, 2n] },
+    { type: IDL.Bool, values: [true, false] },
+    { type: IDL.Float64, values: [0.5, 1] },
+    { type: IDL.Vec(IDL.Nat8), values: [[1], [2, 3]] },
+  ];
+  const mismatches = fixedWidthTypes.flatMap(expected =>
+    [...fixedWidthTypes, ...otherTypes]
+      .filter(wire => wire.type !== expected.type)
+      .map(wire => ({
+        name: `${expected.type.name} from ${wire.type.name}`,
+        expected,
+        wire,
+      })),
+  );
+
+  test.each(fixedWidthTypes)(
+    'decodes vec $type.name to a typed array',
+    ({ type, values, array }) => {
+      const encoded = IDL.encode([IDL.Vec(type)], [values]);
+      const [decoded] = IDL.decode([IDL.Vec(type)], encoded);
+      expect(decoded).toBeInstanceOf(array);
+      expect(Array.from(decoded as unknown as ArrayLike<unknown>)).toEqual(values);
+    },
+  );
+
+  test.each(mismatches)('rejects vec $name', ({ expected, wire }) => {
+    const encoded = IDL.encode([IDL.Vec(wire.type)], [wire.values]);
+    expect(() => IDL.decode([IDL.Vec(expected.type)], encoded)).toThrow(/type mismatch/);
+  });
+
+  test.each(mismatches)(
+    'decodes opt vec $name as null and resumes after it',
+    ({ expected, wire }) => {
+      // Fields are encoded in order: `a`, `b`, then `c`, which the expected type lacks.
+      const encoded = IDL.encode(
+        [IDL.Record({ a: IDL.Opt(IDL.Vec(wire.type)), b: IDL.Text, c: IDL.Vec(IDL.Nat8) })],
+        [{ a: [wire.values], b: 'abc', c: [1, 2, 3] }],
+      );
+      const expectedType = IDL.Record({ a: IDL.Opt(IDL.Vec(expected.type)), b: IDL.Text });
+      expect(IDL.decode([expectedType], encoded)).toEqual([{ a: [], b: 'abc' }]);
+    },
+  );
+
+  test.each(mismatches)('decodes an empty vec $name', ({ expected, wire }) => {
+    // With no elements there is nothing to mismatch, as in the Rust implementation.
+    const encoded = IDL.encode([IDL.Opt(IDL.Vec(wire.type))], [[[]]]);
+    expect(IDL.decode([IDL.Opt(IDL.Vec(expected.type))], encoded)).toEqual([
+      [new expected.array(0)],
+    ]);
+  });
+
+  test('decodes vec empty to an empty typed array', () => {
+    const encoded = IDL.encode([IDL.Vec(IDL.Empty)], [[]]);
+    expect(IDL.decode([IDL.Vec(IDL.Nat8)], encoded)).toEqual([new Uint8Array(0)]);
+  });
+});
