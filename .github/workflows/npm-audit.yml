@@ -60,15 +60,25 @@ jobs:
           report="$RUNNER_TEMP/audit-report.md"
           .github/scripts/refresh-vulnerable-deps.sh "$report" >> "$GITHUB_OUTPUT"
           cat "$report" >> "$GITHUB_STEP_SUMMARY"
+
+          body="$RUNNER_TEMP/audit-pr-body.md"
           {
-            echo 'report<<AUDIT_REPORT_EOF'
+            echo 'Automated lockfile update of the packages reported by `pnpm audit`, within the declared'
+            echo 'version ranges and overrides. Opened by the'
+            echo '[NPM Audit](https://github.com/dfinity/icp-js-core/actions/workflows/npm-audit.yml) workflow.'
+            echo
             cat "$report"
-            echo 'AUDIT_REPORT_EOF'
+          } > "$body"
+          {
+            echo 'body<<AUDIT_PR_BODY_EOF'
+            cat "$body"
+            echo 'AUDIT_PR_BODY_EOF'
           } >> "$GITHUB_OUTPUT"
 
       # Also runs when there is nothing to propose, to close an audit PR that is no longer needed.
       - name: Create Pull Request
         if: github.event_name != 'pull_request'
+        id: create_pr
         uses: dfinity/ci-tools/actions/create-pr@a98f5d0198719ad41ded2f02fa0f5e426102f369 # main
         with:
           token: ${{ steps.generate_token.outputs.token }}
@@ -76,13 +86,18 @@ jobs:
           # Update the one open audit PR each week instead of opening a new one.
           reuse_branch: 'true'
           pull_request_title: 'chore(deps): fix npm audit vulnerabilities'
-          pull_request_body: |
-            Automated lockfile update of the packages reported by `pnpm audit`, within the declared
-            version ranges and overrides. Opened by the
-            [NPM Audit](https://github.com/dfinity/icp-js-core/actions/workflows/npm-audit.yml) workflow.
-
-            ${{ steps.refresh.outputs.report }}
+          pull_request_body: ${{ steps.refresh.outputs.body }}
           commit_message: 'chore(deps): fix npm audit vulnerabilities'
+
+      # create-pr only sets the description of a new PR, not of one that it updates.
+      - name: Update the description of a reused Pull Request
+        if: steps.create_pr.outputs.pull_request_updated == 'true'
+        env:
+          GH_TOKEN: ${{ steps.generate_token.outputs.token }}
+          PR_NUMBER: ${{ steps.create_pr.outputs.pull_request_number }}
+        run: |
+          gh api --silent --method PATCH "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" \
+            --field body=@"$RUNNER_TEMP/audit-pr-body.md"
 
       - name: Fail if vulnerabilities are left
         if: github.event_name != 'pull_request' && steps.refresh.outputs.unresolved != '0'
