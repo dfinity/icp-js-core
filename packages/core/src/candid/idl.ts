@@ -772,6 +772,10 @@ export class IntClass extends PrimitiveType<bigint> {
   }
 
   public decodeValue(b: Pipe, t: Type) {
+    // `nat` is a subtype of `int`, but is encoded as unsigned LEB128.
+    if (t instanceof NatClass) {
+      return lebDecode(b);
+    }
     this.checkType(t);
     return slebDecode(b);
   }

@@ -84,8 +84,8 @@ test('IDL encoding (int)', () => {
   test_(IDL.Int, BigInt(-1234567890), '4449444c00017caefaa7b37b', 'Negative Int');
   test_(IDL.Opt(IDL.Int), [BigInt(42)], '4449444c016e7c0100012a', 'Nested Int');
   testEncode(IDL.Opt(IDL.Int), [42], '4449444c016e7c0100012a', 'Nested Int (number)');
-  expect(() => IDL.decode([IDL.Int], hexToBytes('4449444c00017d2a'))).toThrow(
-    /type mismatch: type on the wire nat, expect type int/,
+  expect(() => IDL.decode([IDL.Int], hexToBytes('4449444c00017b2a'))).toThrow(
+    /type mismatch: type on the wire nat8, expect type int/,
   );
 });
 
@@ -1425,5 +1425,61 @@ describe('IDL vec of fixed-width numbers', () => {
   test('decodes vec empty to an empty typed array', () => {
     const encoded = IDL.encode([IDL.Vec(IDL.Empty)], [[]]);
     expect(IDL.decode([IDL.Vec(IDL.Nat8)], encoded)).toEqual([new Uint8Array(0)]);
+  });
+});
+
+describe('IDL int from nat', () => {
+  // The first five are from `test/prim.test.did` in the Candid spec test suite.
+  // Read as signed LEB128, `7f` would be -1.
+  test.each([
+    ['00', 0n],
+    ['01', 1n],
+    ['7f', 127n],
+    ['8001', 128n],
+    ['ff7f', 16383n],
+    ['808098f4e9b5ca6a', 60000000000000000n],
+  ])('decodes nat %s as int %s', (hex, value) => {
+    testDecode(IDL.Int, value, `4449444c00017d${hex}`, 'nat <: int');
+  });
+
+  test.each([
+    { name: 'opt', wire: IDL.Opt(IDL.Nat), expected: IDL.Opt(IDL.Int), value: [127n] },
+    { name: 'vec', wire: IDL.Vec(IDL.Nat), expected: IDL.Vec(IDL.Int), value: [127n, 128n] },
+    {
+      name: 'opt vec',
+      wire: IDL.Opt(IDL.Vec(IDL.Nat)),
+      expected: IDL.Opt(IDL.Vec(IDL.Int)),
+      value: [[127n, 128n]],
+    },
+    {
+      name: 'variant',
+      wire: IDL.Variant({ x: IDL.Nat }),
+      expected: IDL.Variant({ x: IDL.Int }),
+      value: { x: 127n },
+    },
+  ] as { name: string; wire: IDL.Type; expected: IDL.Type; value: unknown }[])(
+    'decodes nat as int inside $name and resumes after it',
+    ({ wire, expected, value }) => {
+      const encoded = IDL.encode([IDL.Record({ a: wire, b: IDL.Text })], [{ a: value, b: 'abc' }]);
+      expect(IDL.decode([IDL.Record({ a: expected, b: IDL.Text })], encoded)).toEqual([
+        { a: value, b: 'abc' },
+      ]);
+    },
+  );
+
+  test('decodes a non-opt nat as opt int', () => {
+    const encoded = IDL.encode([IDL.Nat], [127n]);
+    expect(IDL.decode([IDL.Opt(IDL.Int)], encoded)).toEqual([[127n]]);
+  });
+
+  test('does not decode int as nat', () => {
+    const encoded = IDL.encode([IDL.Int], [5n]);
+    expect(() => IDL.decode([IDL.Nat], encoded)).toThrow(/type mismatch/);
+    expect(IDL.decode([IDL.Opt(IDL.Nat)], encoded)).toEqual([[]]);
+  });
+
+  test('does not decode fixed-width numbers as int', () => {
+    const encoded = IDL.encode([IDL.Nat8], [5]);
+    expect(() => IDL.decode([IDL.Int], encoded)).toThrow(/type mismatch/);
   });
 });
