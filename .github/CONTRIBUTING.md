@@ -68,7 +68,7 @@ GitHub Actions for this repo are configured in [./workflows](./workflows).
 - [generate-changelog.yml](./workflows/generate-changelog.yml) - automatically generates the changelog based on conventional commits when changes are pushed to main.
 - [lint.yml](./workflows/lint.yml) - checks the code for linting errors.
 - [mitm.yml](./workflows/mitm.yml) - sets up a Man-in-the-Middle (MITM) proxy for testing purposes.
-- [npm-audit.yml](./workflows/npm-audit.yml) - runs `pnpm audit` to check for known vulnerabilities in dependencies.
+- [npm-audit.yml](./workflows/npm-audit.yml) - runs `pnpm audit` to check for known vulnerabilities in dependencies. The weekly run opens a PR with the fixes that only need a lockfile update, and fails if any vulnerability is left for manual follow-up.
 - [prettier.yml](./workflows/prettier.yml) - checks the formatting of the code using Prettier.
 - [publish-docs.yml](./workflows/publish-docs.yml) - builds and publishes documentation to the [ICP JS SDK Docs](https://github.com/dfinity/icp-js-sdk-docs) repository. Can be triggered manually or called by the release workflow.
 - [release.yml](./workflows/release.yml) - publishes the package to npm and creates a GitHub release. Triggered when a version tag is pushed (e.g., `v5.1.0`).
